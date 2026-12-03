@@ -1,0 +1,56 @@
+name: GuardeFi Upgrade Gate
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'contracts/**'
+      - 'policies/**'
+      - 'foundry.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-upgrade:
+    name: Storage & Behavioral Upgrade Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Set up Python & Halmos (symbolic execution)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Halmos
+        run: pip install halmos
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install @guardefi/cli
+        run: npm install -g @guardefi/cli
+
+      - name: Check Storage Layout Compatibility
+        run: guardefi storage . TreasuryVaultV1 TreasuryVaultV2 --pretty --no-color
+
+      - name: Verify Upgrade Properties & ISL Constitution
+        # Exit codes: 0 = SHIP, 3 = REVIEW (0 violations, deployment obligations open), 1 = NO_SHIP (blocked)
+        run: |
+          set +e
+          guardefi check . TreasuryVaultV2 TreasuryVaultV1 --pretty --no-color
+          status=$?
+          set -e
+          if [ "$status" -eq 1 ] || [ "$status" -eq 2 ]; then
+            echo "::error::GuardeFi blocked upgrade with exit code $status"
+            exit "$status"
+          fi
+          echo "GuardeFi check passed with zero violations (exit code $status)"
