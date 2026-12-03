@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   verify-upgrade:
-    name: Storage & Behavioral Upgrade Check
+    name: Storage & ISL Upgrade Check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -23,7 +23,7 @@ jobs:
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
 
-      - name: Set up Python & Halmos (symbolic execution)
+      - name: Set up Python & Halmos
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -37,20 +37,10 @@ jobs:
           node-version: '22'
 
       - name: Install @guardefi/cli
-        run: npm install -g @guardefi/cli
+        run: npm install -g @guardefi/cli@0.1.5
 
       - name: Check Storage Layout Compatibility
-        run: guardefi storage . TreasuryVaultV1 TreasuryVaultV2 --pretty --no-color
+        run: guardefi storage . VaultV1 VaultV2 --pretty --no-color
 
-      - name: Verify Upgrade Properties & ISL Constitution
-        # Exit codes: 0 = SHIP, 3 = REVIEW (0 violations, deployment obligations open), 1 = NO_SHIP (blocked)
-        run: |
-          set +e
-          guardefi check . TreasuryVaultV2 TreasuryVaultV1 --pretty --no-color
-          status=$?
-          set -e
-          if [ "$status" -eq 1 ] || [ "$status" -eq 2 ]; then
-            echo "::error::GuardeFi blocked upgrade with exit code $status"
-            exit "$status"
-          fi
-          echo "GuardeFi check passed with zero violations (exit code $status)"
+      - name: Verify Upgrade Invariants & Exit Liveness
+        run: guardefi check . VaultV2 VaultV1 --isl policies/vault.isl --pretty --no-color

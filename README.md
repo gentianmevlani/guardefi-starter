@@ -3,143 +3,104 @@
 [![npm version](https://img.shields.io/npm/v/@guardefi/cli.svg)](https://www.npmjs.com/package/@guardefi/cli)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
-Minimal Foundry starter repository demonstrating pre-deployment proxy upgrade verification, storage layout diffing, spec-free differential symbolic checks (Halmos), and Intent Specification Language (ISL) policies using [`@guardefi/cli`](https://www.npmjs.com/package/@guardefi/cli).
+Minimal Foundry starter project created by `guardefi new`—plus a spec-free UUPS example (`examples/uups-treasury/`), a copy-paste GitHub Action, and reusable Intent Specification Language (ISL) templates for [`@guardefi/cli`](https://www.npmjs.com/package/@guardefi/cli).
 
-- **Website & Evidence Explorer:** https://guardefi.net
-- **Benchmark Dataset (SHA-256 Provenance):** https://guardefi.net/dashboard.html
-- **Known Epistemic Boundaries:** https://guardefi.net/known-limitations.html
+- **Website:** https://guardefi.net
+- **Evidence Explorer:** https://guardefi.net/dashboard.html
+- **Known Limitations:** https://guardefi.net/known-limitations.html
 - **Repository:** https://github.com/gentianmevlani/guardefi-starter
 
 ![GuardeFi CLI storage layout comparison output](./assets/guardefi-storage-review.gif)
 
 ---
 
-## Why Storage Checks Alone Miss Upgrade Exploits
-
-Static slot checkers catch storage collisions, **but pass upgrades that silently drop authorization guards** (such as UUPS `_authorizeUpgrade` omissions, uninitialized implementation takeovers, or weakened role modifiers).
-
-This repository includes four contracts in [`src/TreasuryVault.sol`](./src/TreasuryVault.sol) so you can reproduce all three outcomes locally in under 60 seconds:
-
-| Candidate Contract | Bug / Scenario | `guardefi storage` | `guardefi check` |
-| :--- | :--- | :---: | :---: |
-| `TreasuryVaultV2SlotCollision` | Inserts `protocolFeeBps` at slot `0` (Audius-class slot shift) | **`NO_SHIP`** (exit `1`) | **`NO_SHIP`** (exit `1`) |
-| `TreasuryVaultV2UnguardedUpgrade` | Preserves slots `0..3` cleanly, drops `_authorizeUpgrade` check (Wormhole-class) | `SHIP` (`0` collisions) | **`NO_SHIP`** (exit `1` in `~1s`) |
-| `TreasuryVaultV2` | Appends slot `4`, preserves `_authorizeUpgrade`, proves 10 differential properties | `SHIP` (`0` collisions) | **`REVIEW`** (`0` violations, exit `3`) |
-
-> **Why `REVIEW` instead of `SHIP` on artifact-only runs?** Without live proxy/constructor deployment bindings attached, GuardeFi refuses to overclaim unrestricted `SHIP`—returning `REVIEW` (exit `3`) with `0` failed properties so CI pipelines know every code-level check passed while on-chain execution bindings remain open.
-
----
-
-## 60-Second Quickstart
+## 60-Second Quickstart (`VaultV1` → `VaultV2` / `VaultV2Backdoor`)
 
 ### Prerequisites
 - **Node.js** `>= 22.12.0`
 - **Foundry** (`forge`, `cast`) — [getfoundry.sh](https://getfoundry.sh/)
-- **Halmos** (for symbolic checks) — `pip install halmos` (or run `--fast` for instant artifact-only checks without Halmos)
+- **Halmos** (for symbolic checks) — `pip install halmos` (or pass `--fast` for artifact-only checks)
 
 ### 1. Install `@guardefi/cli`
 
 ```sh
 npm install -g @guardefi/cli
-guardefi --version
+# Scaffold this same vault anywhere with: guardefi new my-vault
 ```
 
-### 2. Catch an Audius-Class Proxy Storage Slot Collision (`NO_SHIP`)
+### 2. Catch an Uncapped Mint + Frozen User Exit (`NO_SHIP`, exit `1`)
+
+`VaultV2Backdoor` ([`src/VaultV2Backdoor.sol`](./src/VaultV2Backdoor.sol)) adds an owner-only `emergencyMint` with no supply cap and makes `withdraw(7777)` revert where `VaultV1` succeeded:
 
 ```sh
-guardefi storage . TreasuryVaultV1 TreasuryVaultV2SlotCollision --pretty
+guardefi check . VaultV2Backdoor VaultV1 --isl policies/vault.isl --pretty
 ```
 
 ```text
-GuardeFi Storage Upgrade Diff  [NO_SHIP]  TreasuryVaultV1 -> TreasuryVaultV2SlotCollision
-  Slots: 4 -> 5  ·  Collisions: 6
-
-  [COLLISION] slot  0     Slot 0 (offset 0) changed type from `guardianOwner: address` (20B) to `protocolFeeBps: uint256` (32B).
-  [COLLISION] slot  0+20B  Variable `paused` moved from slot 0 (offset 20) to slot 1 (offset 20).
-  [COLLISION] slot  1     Slot 1 (offset 0) changed type from `totalAssets: uint256` (32B) to `guardianOwner: address` (20B).
-```
-
-### 3. Catch a Dropped UUPS `_authorizeUpgrade` Guard That Passes Storage Checks (`NO_SHIP`)
-
-First, observe that static storage comparison passes `TreasuryVaultV2UnguardedUpgrade` cleanly (`0` collisions):
-
-```sh
-guardefi storage . TreasuryVaultV1 TreasuryVaultV2UnguardedUpgrade --pretty
-# -> GuardeFi Storage Upgrade Diff  [SHIP]  Slots: 4 -> 5  ·  Collisions: 0
-```
-
-Now run `guardefi check` (zero configuration or spec files required):
-
-```sh
-guardefi check . TreasuryVaultV2UnguardedUpgrade TreasuryVaultV1 --pretty
-```
-
-```text
-GuardeFi Check  [NO_SHIP]  TreasuryVaultV1 -> TreasuryVaultV2UnguardedUpgrade  1.29s
+GuardeFi Check  [NO_SHIP]  VaultV1 -> VaultV2Backdoor  1.59s
+  ISL policies:     ./policies/vault.isl
 
 Upgrade Surface & Layout
-  [PASS] state-transition — Added read-only entrypoint protocolFeeBps() (view).
-  [FAIL] restriction — Weakened access restriction: TreasuryVaultV2UnguardedUpgrade accepts a call rejected by TreasuryVaultV1.
+  [NOTE] privilege — New state-mutating entrypoint emergencyMint(uint256) expands callable surface over VaultV1.
+  [NOTE] restriction — No symbolic differential execution attached: guard equivalence, role transitions, and balance preservation remain unverified.
+
+Symbolic Intent & Exit-Liveness Proofs
+  [PASS] isl.preserve.Treasury.State.totalSupply.le — Same-storage ISL getter invariant Treasury.State.totalSupply.le preserved from VaultV1 to VaultV2Backdoor.
+  [FAIL] isl.transition.Treasury.State.totalSupply.le — Candidate state transition violates ISL invariant Treasury.State.totalSupply.le (caller=0xffffffffffffffffffffffffffffffffffffffff, sel=0xffcc66dc00000000000000000000000000000000000000000000000000000000, a[0]=557632, ethBal=0).
+  [PASS] isl.preserve.Treasury.State.maxSingleDeposit.le — Same-storage ISL getter invariant Treasury.State.maxSingleDeposit.le preserved from VaultV1 to VaultV2Backdoor.
+  [PASS] isl.transition.Treasury.State.maxSingleDeposit.le — ISL invariant Treasury.State.maxSingleDeposit.le preserved across state transitions.
+  [FAIL] isl.liveness.withdraw(uint256) — Candidate introduces a revert on user exit withdraw(uint256) where VaultV1 succeeded (caller=0xffffffffffffffffffffffffffffffffffffffff, a[0]=7777, ethBal=0).
 
 Summary
-  Passed: 1  Bounded: 0  Review: 0  Failed: 1
+  Passed: 3  Bounded: 0  Review: 0  Notes: 2  Failed: 2
 ```
 
-### 4. Verify the Remediated Safe V2 Upgrade (10 Differential Symbolic Properties + ISL)
+### 3. Verify the Honest Upgrade (`SHIP`, exit `0`)
 
 ```sh
-# Spec-free differential symbolic verification (Halmos):
-guardefi check . TreasuryVaultV2 TreasuryVaultV1 --pretty
-
-# Or verify explicit Intent Specification Language (ISL) invariants + exit liveness:
-guardefi check . TreasuryVaultV2 TreasuryVaultV1 --isl templates/vault-constitution.isl --pretty
+guardefi check . VaultV2 VaultV1 --isl policies/vault.isl --pretty
+guardefi storage . VaultV1 VaultV2 --pretty
 ```
 
 ```text
-Differential Upgrade Properties
-  [PASS] layout — status: proven
-  [PASS] opcodes — status: proven
-  [PASS] guards — status: proven
-  [PASS] mutations — status: proven
-  [PASS] values — status: proven
-  [PASS] capabilities — status: proven
-  [PASS] upgrade — status: proven
-  [PASS] init — status: proven
-  [PASS] reentrancy — status: proven
-  [PASS] context — status: proven
-
-Summary
-  Passed: 13  Bounded: 0  Review: 0  Failed: 0
+GuardeFi Check  [SHIP]  VaultV1 -> VaultV2  2.12s
+  Passed: 6  Bounded: 0  Review: 0  Notes: 1  Failed: 0
 ```
 
 ---
 
-## Drop-In GitHub Action for Foundry Pull Requests
+## Spec-Free UUPS Proxy Example (`examples/uups-treasury/`)
 
-Copy [`.github/workflows/guardefi-upgrade-gate.yml`](./.github/workflows/guardefi-upgrade-gate.yml) into your Foundry repository and replace `TreasuryVaultV1` / `TreasuryVaultV2` with your baseline and candidate contract names.
+[`examples/uups-treasury/src/TreasuryVault.sol`](./examples/uups-treasury/src/TreasuryVault.sol) demonstrates two proxy upgrade bugs without writing an `.isl` file:
 
-Exit code semantics for CI gating:
-- `0` — `SHIP` (all properties proven)
-- `3` — `REVIEW` (`0` violations found; open deployment-time or bounded obligations)
-- `1` — `NO_SHIP` (concrete storage collision, weakened restriction, or symbolic counterexample — **fail PR**)
-- `2` — Input, build, or runtime error (**fail PR**)
+```sh
+# 1. Packed sub-slot storage shift -> NO_SHIP (6 collisions)
+guardefi storage examples/uups-treasury TreasuryVaultV1 TreasuryVaultV2SlotCollision --pretty
+
+# 2. Layout-compatible V2 that silently drops `_authorizeUpgrade` check -> NO_SHIP (~1.3s)
+guardefi check examples/uups-treasury TreasuryVaultV2UnguardedUpgrade TreasuryVaultV1 --pretty
+
+# 3. Safe V2 upgrade (10 differential symbolic properties proven) -> REVIEW (0 failures, exit 3)
+guardefi check examples/uups-treasury TreasuryVaultV2 TreasuryVaultV1 --pretty
+```
+
+---
+
+## Drop-In GitHub Action & Starter ISL Templates
+
+- **GitHub Action:** Copy [`.github/workflows/guardefi-upgrade-gate.yml`](./.github/workflows/guardefi-upgrade-gate.yml) into your Foundry repo (`0` = `SHIP`, `1` = `NO_SHIP`, `2` = setup/build error, `3` = `REVIEW`).
+- **Starter ISL Templates (`templates/`):**
+  - [`templates/erc20-supply-cap.isl`](./templates/erc20-supply-cap.isl) — Token `decimals` & `totalSupply` ceiling
+  - [`templates/erc20-transfer-behavior.isl`](./templates/erc20-transfer-behavior.isl) — Single-tx `transfer` balance conservation
+  - [`templates/erc4626-vault-bounds.isl`](./templates/erc4626-vault-bounds.isl) — ERC-4626 `decimals`, `managementFeeBps`, and `paused`
+  - [`templates/timelock-governance.isl`](./templates/timelock-governance.isl) — `TimelockController` `getMinDelay >= 86400`
+  - [`templates/lending-oracle-bounds.isl`](./templates/lending-oracle-bounds.isl) — Oracle staleness & `insolventDebt == 0`
 
 ---
 
-## Starter ISL Policy Templates (`templates/`)
+## Epistemic Boundaries
 
-Use `--isl <file>` to verify domain-specific invariants alongside upgrade checks:
-
-| Template | Guarantees Checked |
-| :--- | :--- |
-| [`templates/vault-constitution.isl`](./templates/vault-constitution.isl) | Vault `decimals == 6` preservation, inductive state transitions, and `withdraw` exit liveness |
-| [`templates/erc20-supply-cap.isl`](./templates/erc20-supply-cap.isl) | Token `decimals == 18` and hard `totalSupply` ceiling |
-| [`templates/erc20-transfer-behavior.isl`](./templates/erc20-transfer-behavior.isl) | Single-transaction `transfer` balance conservation & pre/post state conditions |
-| [`templates/erc4626-vault-bounds.isl`](./templates/erc4626-vault-bounds.isl) | ERC-4626 share `decimals`, `managementFeeBps <= 200`, and `paused == false` |
-| [`templates/timelock-governance.isl`](./templates/timelock-governance.isl) | OpenZeppelin `TimelockController` `getMinDelay >= 86400` (24h governance floor) |
-| [`templates/lending-oracle-bounds.isl`](./templates/lending-oracle-bounds.isl) | Lending oracle staleness ceiling, TWAP deviation clamp, and `insolventDebt == 0` |
-
----
+Halmos runs with bounded loops (`--loop 2`) and bounded storage modeling. `SHIP` covers only the listed checks and is not a substitute for a manual security audit. Full details: https://guardefi.net/known-limitations.html
 
 ## License
 

@@ -1,0 +1,9 @@
+{
+  "schema": "guardefi.project.v1",
+  "projects": [
+    {
+      "path": ".",
+      "frameworks": ["foundry"]
+    }
+  ]
+}
